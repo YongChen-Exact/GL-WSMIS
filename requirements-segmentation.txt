@@ -1,0 +1,13 @@
+# Versions used for the CPU training / checkpoint evaluation on Python 3.9.
+torch==2.8.0
+torchvision==0.23.0
+monai==1.5.2
+numpy==1.26.4
+pandas==2.3.3
+Pillow==11.3.0
+scipy==1.13.1
+MedPy==0.5.2
+scikit-learn==1.6.1
+pydicom==2.4.4
+scikit-image==0.24.0
+opencv-python-headless==4.11.0.86

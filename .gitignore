@@ -1,0 +1,20 @@
+# IDE & OS metadata
+.idea/
+.vscode/
+.DS_Store
+
+# Python bytecode & environments
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+
+# Datasets, logs, & model weights
+data/
+runs/
+logs/
+verification/
+visualization_samples/
+*.pth
+*.pt
+*.bin
