@@ -1,229 +1,202 @@
-# Gaze–Language Supervised Medical Image Segmentation via Prototype-guided Local Alignment and Evidential Consistency Calibration
+# GL-WSMIS: Gaze–Language-Supervised Medical Image Segmentation via Prototype-Guided Local Alignment and Evidential Consistency Calibration
 
-## Introduction 📜
-This repository provides the official PyTorch implementation of **GL-WSMIS**, a weakly-supervised medical image segmentation framework that bridges human visual gaze attention and vision–language semantic priors.\
-We first propose **Prototype-guided Local Alignment (PLA)** to fine-tune BioMedCLIP on medical image–text pairs. Specifically, visual patch tokens are soft-clustered into regional prototypes via learnable queries, while a token-level diagnostic saliency gate suppresses non-diagnostic word noise before Gumbel-Softmax prototype–token alignment. Building upon the learned local projection space, **language-conditioned CAM refinement** computes spatial language reliability maps to modulate GScoreCAM activations, which are subsequently fused with gaze heatmaps to construct complementary **gaze–language multimodal supervision** targets (`high_confidence_mask` and `fused_expansion_mask`). Finally, we develop a dual-branch segmentation architecture (**AnchoringUNet** and **ExpansionUNet**) trained under **Evidential Consistency Calibration (ECC)**, combining disagreement-region block occlusion, Dirichlet evidential deep learning, and uncertainty-calibrated CutMix cross-branch consistency.\
-Experiments across four diverse medical imaging benchmarks (endoscopy, dermoscopy, prostate MRI, and breast ultrasound) validate the effectiveness of our framework without requiring pixel-level manual annotations during training.
+<div align="center">
 
-### Core Modules & Implementation Mapping
+[![License](https://img.shields.io/badge/License-Apache_2.0-green.svg)](LICENSE)
+[![Python 3.9+](https://img.shields.io/badge/Python-3.9+-blue.svg)](https://www.python.org/)
+[![PyTorch 1.13+](https://img.shields.io/badge/PyTorch-1.13+-ee4c2c?logo=pytorch)](https://pytorch.org/)
 
-| Paper Component | Implementation |
-| --- | --- |
-| Prototype-guided Local Alignment (PLA) | `PrototypeGuidedLocalAlignmentLoss` in `biomedclip_finetuning/open_clip/src/open_clip/prototype_guided_local_alignment.py` |
-| Language-conditioned CAM refinement | `LocalAlignedBiomedCLIP` and `LanguageReliabilityMap` in `saliency_maps/language_reliability_map.py`; `LanguageConditionedGScoreCAM` in `saliency_maps/pytorch_grad_cam/FusedGScoreCAM.py`; entry script `saliency_maps/language_conditioned_cam.py` |
-| Gaze–language multimodal supervision | `fuse_gaze_and_cam` in `saliency_maps/gaze_language_fusion.py` and `GazeLanguageDataset` in `datasets/gaze_language.py` |
-| Anchoring & Expansion branches | `AnchoringUNet` and `ExpansionUNet` (Dirichlet `alpha` and pixel-wise `uncertainty`) in `models/unet.py` |
-| Evidential Consistency Calibration (ECC) | `EvidentialConsistencyTrainer`, `edl_digamma_loss`, and `calibrated_consistency_loss` in `trainers/evidential_consistency_calibration.py` |
+</div>
 
-## Dataset 📂
+> **Gaze–Language-Supervised Medical Image Segmentation via Prototype-Guided Local Alignment and Evidential Consistency Calibration**  
+> Yong Chen, Qingbo Kang, Lina Liu, Yajun Mu, Yiyue Li, Ting Wen, Yuxi Cheng, He Lyu, Huan Song, Xuesong Lu*, and Kang Li*
 
-Experiments are conducted on four public medical image segmentation benchmarks:
+---
 
-- **Kvasir-SEG** (Gastrointestinal Polyp Segmentation): click [here](https://datasets.simula.no/kvasir-seg/).
-- **ISIC** (Dermoscopic Skin Lesion Segmentation): click [here](https://challenge.isic-archive.com/data/).
-- **NCI-ISBI 2013** (Prostate MRI Segmentation): click [here](https://www.cancerimagingarchive.net/analysis-result/isbi-mr-prostate-2013/).
-- **BUSI** (Breast Ultrasound Lesion Segmentation): click [here](https://www.kaggle.com/datasets/aryashah2k/breast-ultrasound-images-dataset).
+## Overview
 
-Each dataset root contains `train.txt` and `test.txt` (one sample ID per line without file extension). Training uses **only** the two weak supervision masks (`gaze/high_confidence/<id>.png` and `gaze/fused_expansion/<id>.png`), whereas ground-truth segmentation masks are used strictly for validation and testing.
+GL-WSMIS is a two-stage gaze–language-supervised medical image segmentation framework that jointly exploits radiologists' gaze-derived spatial cues and language-derived semantic cues as explicit supervisory signals during training — **requiring only raw images during inference without dense pixel-wise annotations**.
 
-For example, the **Kvasir-SEG** (`--data kvasir`) directory is organized as follows:
-```text
-your_dataset_path/Kvasir-SEG/
-       train.txt
-       test.txt
-       images/
-              <id>.jpg
-              ...
-       masks/
-              <id>.jpg          # Used only for test evaluation
-              ...
-       gaze/
-              high_confidence/
-                     <id>.png   # Binary high-confidence gaze masks for AnchoringUNet
-                     ...
-              fused_expansion/
-                     <id>.png   # Binary gaze-language fused masks for ExpansionUNet
-                     ...
-```
+- **Prototype-Guided Local Alignment (PLA):** Clusters local visual features into representative visual prototypes and uses each prototype to guide soft aggregation of target-relevant textual tokens into a prototype-specific textual representation, bridging the image–text modality gap via joint local and global contrastive learning.
+- **Multimodal Supervision from Gaze and Language:** Refines VLM-derived class activation maps (CAMs) using local–global image–text relevance maps and fuses them with continuous gaze intensities within broad-coverage gaze masks to supervise the **expansion model**, while conservative high-confidence gaze masks supervise the **anchoring model**.
+- **Evidential Consistency Calibration (ECC):** Estimates pixel-wise Dirichlet evidential uncertainty on the expansion model (supervised by anchoring predictions) to downweight unreliable expansion-to-anchoring supervision during bidirectional consistency learning across confident and intermediate-confidence regions. At inference, only the expansion model is used to segment input images.
 
-Dataset-specific file conventions expected by the data loaders:
-- `kvasir`: `images/<id>.jpg`, `masks/<id>.jpg` (`--in_channels 3`)
-- `isic`: `images/<id>.jpg`, `labels/<id>_segmentation.png` (`--in_channels 3`)
-- `prostate`: `images/<id>.dcm`, `masks/<id>.png` (`--in_channels 1`)
-- `busi`: `images/<id>.png`, `masks/<id>.png` (`--in_channels 3`)
+<div align="center">
+<img src="images/methods.png" width="900"/>
+<br>
+<em>Overview of GL-WSMIS. Stage 1 aligns visual prototypes with prototype-specific textual representations via PLA. Stage 2 refines VLM-derived CAMs with image–text relevance maps, fuses them with gaze intensities within broad-coverage masks to supervise the expansion model alongside high-confidence gaze masks for the anchoring model, and regulates bidirectional consistency learning via ECC.</em>
+</div>
 
-## How to Run the Code 🚀
-We provide the following step-by-step instructions to facilitate the minimal reproduction of our method.
+---
 
-### Step 0: Preparation
+## Installation
 
-#### 1. Environment Installation 🖥️
-Requirements: Linux / macOS, Python 3.9, PyTorch >= 1.13 (CUDA recommended for full training).
-
-1. Create and activate a virtual environment:
 ```bash
+git clone https://github.com/YongChen-Exact/GL-WSMIS.git
+cd GL-WSMIS
 conda create -n gl_wsmis python=3.9 -y
 conda activate gl_wsmis
-cd /your_root_path/GL-WSMIS
-```
-
-2. Install the minimal dependencies for dual-branch segmentation training, mask fusion, and evaluation:
-```bash
 pip install -r requirements-segmentation.txt
 ```
 
-3. *(Optional)* If you also run **Step 1** (BioMedCLIP PLA fine-tuning) or **Step 2.1** (language-conditioned CAM extraction), install the vision–language dependencies:
+For Stage 1 VLM alignment and CAM extraction, also install:
+
 ```bash
 pip install -e biomedclip_finetuning/open_clip
 pip install transformers tqdm matplotlib ttach ftfy regex
 ```
 
-#### 2. Minimal End-to-End Verification 🔄
-Before preparing real datasets, you can verify PLA backpropagation, gaze–language mask fusion, dual-branch ECC training, checkpoint reloading, and metric evaluation in a single command using synthetic data on CPU:
+---
+
+## Datasets
+
+### Dataset Structure
+
+Each dataset directory contains `train.txt` and `test.txt` (one sample ID per line without file extension):
+
+```text
+data/
+└── Kvasir-SEG/
+    ├── train.txt
+    ├── test.txt
+    ├── images/                  # input medical images
+    ├── masks/                   # ground-truth masks (test evaluation only; labels/ for ISIC)
+    └── gaze/
+        ├── high_confidence/     # high-confidence gaze masks (anchoring model)
+        └── fused_expansion/     # fused gaze-language targets (expansion model)
+```
+
+### Data Sources
+
+We evaluate on four public datasets across different medical imaging modalities:
+
+| Dataset | Modality | Source |
+|---------|----------|--------|
+| Kvasir-SEG | Endoscopy | [Simula Kvasir-SEG](https://datasets.simula.no/kvasir-seg/) |
+| NCI-ISBI 2013 | Prostate T2W MRI | [TCIA NCI-ISBI 2013](https://www.cancerimagingarchive.net/analysis-result/isbi-mr-prostate-2013/) |
+| ISIC 2017 | Dermoscopy | [ISIC Archive](https://challenge.isic-archive.com/data/) |
+| BUSI | Breast Ultrasound | [BUSI Dataset](https://www.kaggle.com/datasets/aryashah2k/breast-ultrasound-images-dataset) |
+
+---
+
+## Usage
+
+### Quick Verification
+
+Verify the end-to-end pipeline on synthetic data:
 
 ```bash
 python scripts/smoke_gl_wsmis.py --output ./verification
 ```
 
-*(Note: If `gaze/high_confidence/` and `gaze/fused_expansion/` masks are already prepared for your dataset, you can skip **Step 1** and **Step 2** and proceed directly to **Step 3**.)*
+### Stage 1: Prototype-Guided Local Alignment
 
-### Step 1: Fine-tuning BioMedCLIP via Prototype-guided Local Alignment (PLA) 🕸️
-Prepare a CSV/TSV file pairing training image filenames with diagnostic text descriptions, then fine-tune BioMedCLIP with the PLA objective and export the updated vision–language backbone weights for Hugging Face loading:
+Fine-tune BioMedCLIP on paired training images and textual descriptions, then export the aligned backbone weights:
 
 ```bash
 PYTHONPATH=biomedclip_finetuning/open_clip/src python -m open_clip_train.main \
     --train-data ./data/Kvasir-SEG/image_text_pairs.csv \
-    --dataset-type csv \
-    --csv-separator "," \
+    --dataset-type csv --csv-separator "," \
     --csv-img-root ./data/Kvasir-SEG/images \
-    --csv-img-key image \
-    --csv-caption-key caption \
+    --csv-img-key image --csv-caption-key caption \
     --model hf-hub:microsoft/BiomedCLIP-PubMedBERT_256-vit_base_patch16_224 \
-    --lr 1e-6 \
-    --batch-size 32 \
-    --epochs 30 \
-    --workers 4 \
-    --precision amp \
-    --logs ./logs/pla_finetuning
+    --lr 1e-6 --batch-size 16 --epochs 32 --precision amp --logs ./logs/pla
 
 python saliency_maps/model/convert.py \
-    --checkpoint ./logs/pla_finetuning/<exp_name>/checkpoints/epoch_30.pt \
+    --checkpoint ./logs/pla/<exp_name>/checkpoints/epoch_32.pt \
     --output ./saliency_maps/model/pytorch_model.bin
 ```
 
-Arguments:
+### Stage 2: Multimodal Supervision & Segmentation Training
 
-`--train-data`: Path to the CSV file containing paired image filenames and text descriptions.\
-`--csv-img-root`: Root image folder prepended to relative filenames in the CSV file.\
-`--csv-img-key` / `--csv-caption-key`: Column names for image paths and text descriptions in the CSV file.\
-`--model`: Pretrained BioMedCLIP identifier.\
-`--logs`: Output directory storing training logs and `epoch_*.pt` checkpoints (containing both backbone weights and `local_*` / `pla_loss` parameters).\
-`--checkpoint` (in `convert.py`): Path to the fine-tuned `.pt` checkpoint used to export `saliency_maps/model/pytorch_model.bin`.
-
-### Step 2: Language-conditioned CAM Extraction and Gaze–Language Mask Fusion 🎯
-
-#### 1. Extract language-conditioned refined CAMs
-Prepare a JSON file mapping each image filename (e.g., `"cju0qkwl35piu0993l0dewei2.jpg"`) to its text description (optionally generated in batch via `qwen3_vl_service.py` and `scripts/generate_mllm_descriptions.py`), and extract PLA-modulated grayscale CAMs:
+1. Extract relevance-refined CAMs and fuse them with gaze maps:
 
 ```bash
 python saliency_maps/language_conditioned_cam.py \
     --image-folder ./data/Kvasir-SEG/images \
     --text-file ./data/Kvasir-SEG/text_descriptions.json \
     --biomedclip-dir ./saliency_maps/model \
-    --checkpoint ./logs/pla_finetuning/<exp_name>/checkpoints/epoch_30.pt \
+    --checkpoint ./logs/pla/<exp_name>/checkpoints/epoch_32.pt \
     --cam-version language_conditioned_cam \
-    --refined-cam-dir ./data/Kvasir-SEG/cam \
-    --save-folder ./runs/cam_overlays \
-    --gpu 0
-```
+    --refined-cam-dir ./data/Kvasir-SEG/cam --gpu 0
 
-Arguments:
-
-`--image-folder`: Directory containing raw training images.\
-`--text-file`: JSON file mapping image filenames to diagnostic text prompts.\
-`--biomedclip-dir`: Local Hugging Face BioMedCLIP model directory (`./saliency_maps/model`).\
-`--checkpoint`: Path to the PLA fine-tuned checkpoint (`.pt`) providing `local_visual_proj` and `local_text_proj` weights.\
-`--cam-version`: CAM formulation (`language_conditioned_cam` modulates GScoreCAM with the spatial language reliability map).\
-`--refined-cam-dir`: Output directory where 8-bit grayscale refined CAMs (`<id>.png`) are exported.
-
-#### 2. Fuse gaze heatmaps and refined CAMs ✨
-Fuse the aligned 0–255 grayscale gaze maps and refined language-conditioned CAMs to produce binary expansion supervision targets:
-
-```bash
 python saliency_maps/gaze_language_fusion.py \
-    ./data/Kvasir-SEG/gaze/broad \
-    ./data/Kvasir-SEG/cam \
-    ./data/Kvasir-SEG/gaze/fused_expansion
+    ./data/Kvasir-SEG/gaze/broad ./data/Kvasir-SEG/cam ./data/Kvasir-SEG/gaze/fused_expansion
 ```
 
-Arguments:
-
-`gaze_dir`: Directory of 0–255 grayscale gaze heatmaps (paired by file stem).\
-`cam_dir`: Directory of 0–255 grayscale refined CAMs exported in Step 2.1.\
-`output_dir`: Destination directory for binary fused expansion masks (`./data/Kvasir-SEG/gaze/fused_expansion`).
-
-### Step 3: Training Dual-branch Segmentation Model with ECC 🕸️
-Train the dual-branch network (`AnchoringUNet` + `ExpansionUNet`) using Evidential Consistency Calibration. Standard launcher scripts are provided for all four benchmarks in `scripts/gl_wsmis_{kvasir,isic,prostate,busi}.sh`, or you can invoke `run.py` directly:
+2. Train the dual-model segmentation framework with ECC:
 
 ```bash
-python run.py \
-    -m gl_wsmis \
-    --data kvasir \
-    --root ./data/Kvasir-SEG \
-    --exp_path ./runs \
-    --in_channels 3 \
-    --spatial_size 224 \
-    -bs 8 \
-    --opt sgd \
-    --lr 1e-2 \
-    --lr_min 1e-4 \
-    --lr_scheduler cos \
-    --max_ite 15000 \
-    --device 0 \
-    --seed 0
+bash scripts/gl_wsmis_kvasir.sh
+bash scripts/gl_wsmis_prostate.sh
+bash scripts/gl_wsmis_isic.sh
+bash scripts/gl_wsmis_busi.sh
 ```
 
-Arguments:
-
-`-m` / `--method`: Training paradigm (`gl_wsmis` for our method; `gaze_sup` and `full_sup` for baselines).\
-`--data`: Target benchmark (`kvasir`, `isic`, `prostate`, or `busi`).\
-`--root`: Root directory of the prepared dataset.\
-`--in_channels`: Input image channels (`3` for RGB/ultrasound; set to `1` for `prostate` DICOM slices).\
-`--spatial_size`: Training and inference spatial resolution (default `224` in benchmark scripts).\
-`--high_confidence_dir` / `--fused_mask_dir`: Optional custom paths overriding `<root>/gaze/high_confidence` and `<root>/gaze/fused_expansion`.\
-`--exp_path`: Directory where training logs and checkpoints (`model_best.pth`, `model_latest.pth`) are saved.
-
-### Step 4: Testing and Evaluation 📊
-Evaluate a trained dual-branch checkpoint on the test split and optionally save branch-level (`anchoring/`, `expansion/`) and ensemble predictions:
-
-```bash
-python run.py \
-    -m gl_wsmis \
-    --data kvasir \
-    --root ./data/Kvasir-SEG \
-    --exp_path ./runs \
-    --in_channels 3 \
-    --spatial_size 224 \
-    --test \
-    --ckpt_path ./runs/0/kvasir/<run_id>/model_best.pth \
-    --save_pred \
-    --device 0
-```
-
-For standalone metric reporting (mIoU, mDice, HD95, ASD) with pixel-entropy heatmaps or binary PNG mask export (`ensemble/`, `anchoring/`, `expansion/`), you can also run:
+### Evaluation
 
 ```bash
 python test_metric.py -m gl_wsmis --data kvasir --root ./data/Kvasir-SEG --spatial_size 224 --ckpt_path ./runs/0/kvasir/<run_id>/model_best.pth --device 0
-
-python scripts/export_predictions.py --data kvasir --root ./data/Kvasir-SEG --spatial_size 224 --ckpt_path ./runs/0/kvasir/<run_id>/model_best.pth --save_root ./runs/exported_masks --device 0
 ```
 
-Arguments:
+### Arguments
 
-`--test`: Switch `run.py` into standalone test evaluation mode.\
-`--ckpt_path`: Path to the trained dual-branch segmentation checkpoint (`.pth`).\
-`--save_pred`: Export `.npy` probability predictions for the ensemble, `anchoring/`, and `expansion/` branches.\
-`--save_root` (in `export_predictions.py`): Destination directory for exported binary `.png` segmentation masks.
+| Argument | Description | Example |
+|----------|-------------|---------|
+| `-m`, `--method` | Training paradigm (`gl_wsmis`, `gaze_sup`, `full_sup`) | `gl_wsmis` |
+| `--data` | Dataset name | `kvasir`, `prostate`, `isic`, `busi` |
+| `--root` | Path to dataset root directory | `./data/Kvasir-SEG` |
+| `--in_channels` | Input image channels (`1` for `prostate`, `3` otherwise) | `3` |
+| `--ckpt_path` | Path to trained checkpoint for evaluation | `./runs/.../model_best.pth` |
+| `--device` | GPU device ID | `0` |
 
-## Acknowledge
-Parts of the segmentation codebase and gaze preprocessing utilities are adapted from [From Gaze to Insight](https://ieeexplore.ieee.org/document/10839382) (*Chen et al., IEEE Transactions on Medical Imaging, 2025*), and the vision–language fine-tuning module builds upon [OpenCLIP](https://github.com/mlfoundations/open_clip). We thank the authors for making their code publicly available.
+---
+
+## Project Structure
+
+```text
+GL-WSMIS/
+├── biomedclip_finetuning/
+│   └── open_clip/src/open_clip/
+│       └── prototype_guided_local_alignment.py   # Stage 1 PLA alignment objective
+├── saliency_maps/
+│   ├── language_reliability_map.py               # Spatial image-text relevance map
+│   ├── language_conditioned_cam.py               # Relevance-refined CAM extraction
+│   ├── gaze_language_fusion.py                   # Gaze-language supervision fusion
+│   └── qwen3_vl_service.py                       # VLM description generation service
+├── datasets/
+│   └── gaze_language.py                          # Gaze-language dataset loader
+├── models/
+│   └── unet.py                                   # Anchoring and expansion UNet models
+├── trainers/
+│   └── evidential_consistency_calibration.py     # Stage 2 ECC dual-model trainer
+├── scripts/
+│   ├── gl_wsmis_{kvasir,prostate,isic,busi}.sh   # Benchmark training scripts
+│   └── smoke_gl_wsmis.py                         # End-to-end verification script
+├── run.py                                        # Training and evaluation entry point
+└── test_metric.py                                # Metric evaluation (mIoU, mDice, HD95, ASD)
+```
+
+---
+
+## Qualitative Results
+
+<div align="center">
+<img src="images/results.png" width="900"/>
+<br>
+<em>Qualitative comparison across four datasets (Kvasir-SEG, NCI-ISBI, ISIC, and BUSI). Gaze heatmaps and textual descriptions are used only during training; green and red contours indicate ground-truth annotations and model predictions, respectively.</em>
+</div>
+
+---
+
+## Acknowledgements
+
+Our code builds on:
+- [From Gaze to Insight](https://doi.org/10.1109/TMI.2025.3616598) — Chen et al., *IEEE TMI* 2026
+- [OpenCLIP](https://github.com/mlfoundations/open_clip) — Vision–language pretraining and fine-tuning framework
+
+---
+
+## License
+
+This project is released under the [Apache-2.0 License](LICENSE).
