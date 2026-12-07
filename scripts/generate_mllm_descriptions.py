@@ -1,4 +1,4 @@
-"""Batch-query qwen3_vl_service.py to generate image-to-text JSON mappings for CAM extraction."""
+"""Batch-query the Qwen3-VL-32B-Instruct service (qwen3_vl_service.py) to generate structured image-to-text JSON mappings."""
 import argparse
 import json
 from pathlib import Path
@@ -25,6 +25,13 @@ def query_service(endpoint: str, image_path: Path, prompt: str, max_new_tokens: 
     return body["response"]
 
 
+DEFAULT_STRUCTURED_PROMPT = (
+    "Analyze this medical image and provide a concise structured JSON description with six fields: "
+    '"Location Description", "Boundary Features", "Abnormal Characteristics", '
+    '"Abnormal Region Area Percentage", "Localization Confidence", and "Remarks".'
+)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--image-folder", type=Path, required=True, help="Directory of medical images")
@@ -32,11 +39,11 @@ def main():
     parser.add_argument(
         "--prompt",
         type=str,
-        default="Describe the target lesion's location, morphology, boundary, and appearance concisely.",
-        help="Diagnostic description prompt sent to the VLM service",
+        default=DEFAULT_STRUCTURED_PROMPT,
+        help="Structured diagnostic prompt sent to the Qwen3-VL-32B-Instruct service",
     )
     parser.add_argument("--endpoint", type=str, default="http://127.0.0.1:8000/generate")
-    parser.add_argument("--max-new-tokens", type=int, default=256)
+    parser.add_argument("--max-new-tokens", type=int, default=512)
     args = parser.parse_args()
 
     image_exts = {".jpg", ".jpeg", ".png", ".bmp", ".tif", ".tiff"}

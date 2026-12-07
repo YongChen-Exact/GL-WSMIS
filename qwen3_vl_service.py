@@ -1,17 +1,18 @@
 import os
-from typing import Optional
+from typing import Dict, Optional, Union
 
 import torch
 from fastapi import FastAPI, HTTPException
-from pydantic import BaseModel
 from PIL import Image
+from pydantic import BaseModel
 from transformers import AutoProcessor, Qwen3VLForConditionalGeneration
 
 
-MODEL_NAME = "Qwen/Qwen3-VL-8B-Instruct"
-DEVICE = "cuda:1"
+MODEL_NAME = os.getenv("QWEN_MODEL_NAME", "Qwen/Qwen3-VL-32B-Instruct")
+DEVICE_MAP = os.getenv("QWEN_DEVICE_MAP", "auto")
+MAX_MEMORY_PER_GPU = os.getenv("QWEN_MAX_MEMORY_PER_GPU")
 
-app = FastAPI(title="Qwen3-VL-8B Service")
+app = FastAPI(title="Qwen3-VL-32B Service")
 
 model = None
 processor = None
@@ -20,7 +21,7 @@ processor = None
 class GenerateRequest(BaseModel):
     image_path: str
     prompt: str
-    max_new_tokens: int = 256
+    max_new_tokens: int = 512
     temperature: float = 0.2
     top_p: float = 0.9
     do_sample: bool = False
@@ -28,6 +29,12 @@ class GenerateRequest(BaseModel):
 
 class GenerateResponse(BaseModel):
     response: str
+
+
+def _resolve_max_memory() -> Optional[Dict[Union[int, str], str]]:
+    if not MAX_MEMORY_PER_GPU or not torch.cuda.is_available():
+        return None
+    return {idx: MAX_MEMORY_PER_GPU for idx in range(torch.cuda.device_count())}
 
 
 def load_model():
@@ -38,13 +45,18 @@ def load_model():
 
     processor = AutoProcessor.from_pretrained(MODEL_NAME, trust_remote_code=True)
 
-    model = Qwen3VLForConditionalGeneration.from_pretrained(
-        MODEL_NAME,
-        torch_dtype=torch.bfloat16,
-        device_map="auto",
-        trust_remote_code=True,
-    ).to(DEVICE)
+    load_kwargs = {
+        "torch_dtype": torch.bfloat16,
+        "device_map": DEVICE_MAP,
+        "low_cpu_mem_usage": True,
+        "trust_remote_code": True,
+    }
+    max_memory = _resolve_max_memory()
+    if max_memory is not None:
+        load_kwargs["max_memory"] = max_memory
 
+    # Multi-GPU sharding via device_map="auto" accommodates the ~65 GB BF16 weights of Qwen3-VL-32B.
+    model = Qwen3VLForConditionalGeneration.from_pretrained(MODEL_NAME, **load_kwargs)
     model.eval()
 
 
@@ -68,7 +80,7 @@ def build_messages(image_path: str, prompt: str):
 def run_inference(
     image_path: str,
     prompt: str,
-    max_new_tokens: int = 256,
+    max_new_tokens: int = 512,
     temperature: float = 0.2,
     top_p: float = 0.9,
     do_sample: bool = False,
@@ -93,7 +105,8 @@ def run_inference(
         return_tensors="pt",
     )
 
-    inputs = {k: v.to(model.device) if hasattr(v, "to") else v for k, v in inputs.items()}
+    input_device = next(model.parameters()).device
+    inputs = {k: v.to(input_device) if hasattr(v, "to") else v for k, v in inputs.items()}
 
     with torch.no_grad():
         generated_ids = model.generate(
@@ -120,7 +133,7 @@ def run_inference(
 
 @app.get("/health")
 def health():
-    return {"status": "ok", "model": MODEL_NAME}
+    return {"status": "ok", "model": MODEL_NAME, "device_map": DEVICE_MAP}
 
 
 @app.post("/generate", response_model=GenerateResponse)

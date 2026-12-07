@@ -43,7 +43,7 @@ For Stage 1 VLM alignment and CAM extraction, also install:
 
 ```bash
 pip install -e biomedclip_finetuning/open_clip
-pip install transformers tqdm matplotlib ttach ftfy regex
+pip install transformers accelerate tqdm matplotlib ttach ftfy regex
 ```
 
 ---
@@ -162,8 +162,7 @@ GL-WSMIS/
 ├── saliency_maps/
 │   ├── language_reliability_map.py               # Spatial image-text relevance map
 │   ├── language_conditioned_cam.py               # Relevance-refined CAM extraction
-│   ├── gaze_language_fusion.py                   # Gaze-language supervision fusion
-│   └── qwen3_vl_service.py                       # VLM description generation service
+│   └── gaze_language_fusion.py                   # Gaze-language supervision fusion
 ├── datasets/
 │   └── gaze_language.py                          # Gaze-language dataset loader
 ├── models/
@@ -172,7 +171,9 @@ GL-WSMIS/
 │   └── evidential_consistency_calibration.py     # Stage 2 ECC dual-model trainer
 ├── scripts/
 │   ├── gl_wsmis_{kvasir,prostate,isic,busi}.sh   # Benchmark training scripts
+│   ├── generate_mllm_descriptions.py             # Batch description query client
 │   └── smoke_gl_wsmis.py                         # End-to-end verification script
+├── qwen3_vl_service.py                           # Qwen3-VL-32B-Instruct inference service
 ├── run.py                                        # Training and evaluation entry point
 └── test_metric.py                                # Metric evaluation (mIoU, mDice, HD95, ASD)
 ```
